@@ -9,7 +9,8 @@ const palette = {
   door: 0x3a2a22,
   path: 0xc4b9a6,
   marble: 0xe8e2d4,
-  dome: 0x5fa89a
+  dome: 0x5fa89a,
+  pad: 0x4a4f57
 };
 
 // ----------------------------------------------------------------------------
@@ -97,7 +98,7 @@ const faces = [
 ];
 
 function buildMesh(faceList) {
-  const position = [], normal = [], index = [];
+  const position = [], normal = [], uv = [], index = [];
   const groups = [];
   let flawStart = -1; // where one roof triangle starts in the index list (for the defect toggle)
 
@@ -110,7 +111,12 @@ function buildMesh(faceList) {
       const p1 = new THREE.Vector3(...f.v[1]);
       const p2 = new THREE.Vector3(...f.v[2]);
       const n = new THREE.Vector3().subVectors(p1, p0).cross(new THREE.Vector3().subVectors(p2, p0)).normalize();
-      for (const p of f.v) { position.push(...p); normal.push(n.x, n.y, n.z); }
+      for (const p of f.v) {
+        position.push(...p);
+        normal.push(n.x, n.y, n.z);
+        // texture coordinates (see 5e): along the wall and up the wall, one texture square per 2 m
+        uv.push((Math.abs(n.x) > Math.abs(n.z) ? p[2] : p[0]) / 2, p[1] / 2);
+      }
       // split the polygon into triangles (a fan from its first corner)
       for (let k = 1; k < f.v.length - 1; k++) {
         if (f.name === "roofFront" && k === 2) flawStart = index.length;
@@ -123,6 +129,7 @@ function buildMesh(faceList) {
   const g = new THREE.BufferGeometry();
   g.setAttribute("position", new THREE.Float32BufferAttribute(position, 3));
   g.setAttribute("normal", new THREE.Float32BufferAttribute(normal, 3));
+  g.setAttribute("uv", new THREE.Float32BufferAttribute(uv, 2));
   g.setIndex(index);
   groups.forEach((gr) => g.addGroup(gr.start, gr.count, gr.mat));
   return { geometry: g, flawStart };
@@ -353,6 +360,105 @@ function toggleNormalArrows() {
 applyNormals();
 
 // ----------------------------------------------------------------------------
+// 5e. Task 2a: materials with a color or a texture
+//     A material says how a surface looks. A color gives one flat tint. A
+//     texture is a small picture wrapped onto the surface through its uv
+//     coordinates (two numbers per vertex that say which spot of the picture
+//     belongs to that corner). The pictures are drawn on a canvas by code, so
+//     the project needs no image files. With RepeatWrapping the small picture
+//     repeats like tiles, so a brick wall needs only one brick pattern.
+//     T switches between the textures and the plain colors.
+// ----------------------------------------------------------------------------
+
+let seed = 7;
+const rand = () => (seed = (seed * 16807) % 2147483647) / 2147483647; // same "random" numbers every run
+
+function makeTexture(size, repeat, draw) {
+  const canvas = document.createElement("canvas");
+  canvas.width = canvas.height = size;
+  draw(canvas.getContext("2d"), size);
+  const texture = new THREE.CanvasTexture(canvas);
+  texture.colorSpace = THREE.SRGBColorSpace; // the picture holds ordinary screen colors
+  texture.anisotropy = renderer.capabilities.getMaxAnisotropy(); // keeps it sharp at a slanted view
+  if (repeat) texture.wrapS = texture.wrapT = THREE.RepeatWrapping;
+  return texture;
+}
+
+// Brick: 8 rows of 4 bricks, every second row shifted by half a brick. One square = 2 m.
+const brickTexture = makeTexture(256, true, (ctx, size) => {
+  ctx.fillStyle = "#cfc6b8"; // mortar
+  ctx.fillRect(0, 0, size, size);
+  for (let row = 0; row < 8; row++) {
+    for (let i = -1; i < 4; i++) {
+      const x = i * 64 + (row % 2) * 32, y = row * 32;
+      const shade = (rand() - 0.5) * 36;
+      ctx.fillStyle = `rgb(${181 + shade}, ${101 + shade * 0.6}, ${74 + shade * 0.5})`;
+      ctx.fillRect(x + 2, y + 2, 60, 28);
+    }
+  }
+});
+
+// Paving: 4 x 4 slabs with joints and speckles. One square = the path width (4 m).
+const pavingTexture = makeTexture(256, true, (ctx, size) => {
+  for (let r = 0; r < 4; r++) {
+    for (let c = 0; c < 4; c++) {
+      const shade = 190 + (rand() - 0.5) * 20;
+      ctx.fillStyle = `rgb(${shade + 6}, ${shade}, ${shade - 18})`;
+      ctx.fillRect(c * 64, r * 64, 64, 64);
+    }
+  }
+  ctx.strokeStyle = "#8f8676";
+  ctx.lineWidth = 3;
+  for (let k = 0; k <= 4; k++) {
+    ctx.beginPath(); ctx.moveTo(k * 64, 0); ctx.lineTo(k * 64, size); ctx.stroke();
+    ctx.beginPath(); ctx.moveTo(0, k * 64); ctx.lineTo(size, k * 64); ctx.stroke();
+  }
+  for (let i = 0; i < 1800; i++) {
+    ctx.fillStyle = `rgba(0, 0, 0, ${rand() * 0.12})`;
+    ctx.fillRect(rand() * size, rand() * size, 2, 2);
+  }
+});
+
+// Landing pad: dark surface, white ring and a white H. Drawn once and not repeated.
+const padTexture = makeTexture(512, false, (ctx, size) => {
+  ctx.fillStyle = "#4a4f57";
+  ctx.fillRect(0, 0, size, size);
+  ctx.strokeStyle = "#ffffff";
+  ctx.lineWidth = 12;
+  ctx.beginPath(); ctx.arc(size / 2, size / 2, size * 0.45, 0, Math.PI * 2); ctx.stroke();
+  ctx.fillStyle = "#ffffff";
+  ctx.fillRect(size * 0.33, size * 0.25, 36, size * 0.5);   // left bar of the H
+  ctx.fillRect(size * 0.67 - 36, size * 0.25, 36, size * 0.5); // right bar
+  ctx.fillRect(size * 0.33, size / 2 - 18, size * 0.34, 36);   // crossbar
+});
+
+// The heliport pad from the Unit 3 campus, on the far east side of the campus
+const padMaterial = new THREE.MeshLambertMaterial({
+  color: palette.pad, polygonOffset: true, polygonOffsetFactor: -1, polygonOffsetUnits: -1
+});
+const pad = new THREE.Mesh(new THREE.CircleGeometry(6, 48).rotateX(-Math.PI / 2), padMaterial);
+pad.position.set(35, 0.05, -12);
+scene.add(pad);
+
+// Every textured material keeps its plain color too, so T can switch between them.
+// With a texture the material color must be white, otherwise it tints the picture.
+const texturedMaterials = [
+  { material: libraryMaterials[0], map: brickTexture, color: palette.brick },
+  { material: pathMaterial, map: pavingTexture, color: palette.path },
+  { material: padMaterial, map: padTexture, color: palette.pad }
+];
+let texturesOn = true;
+
+function applyTextures() {
+  texturedMaterials.forEach((t) => {
+    t.material.map = texturesOn ? t.map : null;
+    t.material.color.set(texturesOn ? 0xffffff : t.color);
+    t.material.needsUpdate = true; // the shader changes when a map is added or removed
+  });
+}
+applyTextures();
+
+// ----------------------------------------------------------------------------
 // 6. Camera shortcuts and walking. Number keys jump to a view of one part of
 //    the campus. W A S D walk (relative to where the camera looks), Q and E
 //    move down and up. The camera and the orbit target move together.
@@ -360,10 +466,11 @@ applyNormals();
 
 const views = {
   Digit0: { target: [0, 0, 0], position: [45, 35, 70] },
-  Digit1: { target: [0, 4.5, -12], position: [22, 13, 10] },
+  Digit1: { target: [0, 8, -12], position: [22, 13, 10] },
   Digit2: { target: [12, 0, 8], position: [62, 58, 84] },
   Digit3: { target: [-2, 7.5, 22], position: [-19, 8, 39] },
-  Digit4: { target: [18.4, 3.6, 25.1], position: [27.7, 6.2, 53.5] }
+  Digit4: { target: [18.4, 3.6, 25.1], position: [27.7, 6.2, 53.5] },
+  Digit5: { target: [30, 4, -26], position: [24, 12, 64] }
 };
 
 const held = new Set();
@@ -383,6 +490,7 @@ window.addEventListener("keydown", (e) => {
   if (e.code === "KeyC") helpers.visible = !helpers.visible;
   if (e.code === "KeyN") cycleNormals();
   if (e.code === "KeyV") toggleNormalArrows();
+  if (e.code === "KeyT") { texturesOn = !texturesOn; applyTextures(); }
 });
 window.addEventListener("keyup", (e) => held.delete(e.code));
 window.addEventListener("blur", () => held.clear());
@@ -436,7 +544,8 @@ function updateHud() {
     "1c  N  surface normals: " + normalModes[normalMode] + "\n" +
     "1c  V  normal arrows: " + (normalArrows ? "SHOWN (yellow)" : "HIDDEN") + "\n" +
     "    normal vectors stored (rotunda + arch): " +
-    normalShapes.reduce((sum, s) => sum + s.mesh.geometry.attributes.normal.count, 0);
+        normalShapes.reduce((sum, s) => sum + s.mesh.geometry.attributes.normal.count, 0) + "\n" +
+    "2a  T  materials: " + (texturesOn ? "TEXTURES (brick walls, paving, pad marking)" : "PLAIN COLORS");
 }
 
 // ----------------------------------------------------------------------------
