@@ -6,7 +6,9 @@ const palette = {
   grass: 0x6fae5a,
   brick: 0xb5654a,
   roof: 0x5b4a42,
-  door: 0x3a2a22
+  door: 0x3a2a22,
+  path: 0xc4b9a6,
+  stone: 0x8f9aa8
 };
 
 // ----------------------------------------------------------------------------
@@ -165,6 +167,102 @@ function toggleMeshFlaw() {
 }
 
 // ----------------------------------------------------------------------------
+// 5c. Task 1b: the main walkway, a curve instead of straight lines
+//     A quadratic Bezier curve has three control points P0, P1, P2 and the
+//     formula  B(t) = (1-t)^2 * P0 + 2(1-t)t * P1 + t^2 * P2,  for t from 0 to 1.
+//     The curve starts at P0, ends at P2, and is only pulled toward P1.
+//     One curve bends one way, so the walkway joins two of them into an S.
+//     The middle control point is placed on the line between the neighbouring
+//     control points, so the two curves meet with the same direction (no kink).
+// ----------------------------------------------------------------------------
+
+const PATH_WIDTH = 4;
+const pathPts = {
+  start:   new THREE.Vector3(28, 0, 40),   // the campus gate
+  control1: new THREE.Vector3(28, 0, 20),
+  middle:  new THREE.Vector3(10, 0, 12.3), // on the line from control1 to control2
+  control2: new THREE.Vector3(0, 0, 8),
+  end:     new THREE.Vector3(0, 0, -6.5)   // in front of the library door
+};
+
+const walkway = new THREE.CurvePath();
+walkway.add(new THREE.QuadraticBezierCurve3(pathPts.start, pathPts.control1, pathPts.middle));
+walkway.add(new THREE.QuadraticBezierCurve3(pathPts.middle, pathPts.control2, pathPts.end));
+
+// Turn the curve into a flat ribbon of triangles lying on the ground.
+// The curve is cut into "detail" pieces per Bezier curve: few pieces give a
+// visible polygon, many pieces give a smooth bend.
+function buildRibbon(detail) {
+  const pts = walkway.getPoints(detail);
+  const position = [], normal = [], uv = [], index = [];
+  let along = 0;
+  for (let i = 0; i < pts.length; i++) {
+    const prev = pts[Math.max(i - 1, 0)];
+    const next = pts[Math.min(i + 1, pts.length - 1)];
+    const dir = new THREE.Vector3().subVectors(next, prev).normalize();
+    const side = new THREE.Vector3(dir.z, 0, -dir.x); // sideways, flat on the ground
+    if (i > 0) along += pts[i].distanceTo(pts[i - 1]);
+    const left = pts[i].clone().addScaledVector(side, PATH_WIDTH / 2);
+    const rightPt = pts[i].clone().addScaledVector(side, -PATH_WIDTH / 2);
+    position.push(left.x, 0.05, left.z, rightPt.x, 0.05, rightPt.z);
+    normal.push(0, 1, 0, 0, 1, 0);
+    uv.push(0, along / PATH_WIDTH, 1, along / PATH_WIDTH); // one texture square per path width
+    if (i > 0) {
+      const a = (i - 1) * 2;
+      index.push(a, a + 1, a + 2, a + 1, a + 3, a + 2); // two triangles per slice, facing up
+    }
+  }
+  const g = new THREE.BufferGeometry();
+  g.setAttribute("position", new THREE.Float32BufferAttribute(position, 3));
+  g.setAttribute("normal", new THREE.Float32BufferAttribute(normal, 3));
+  g.setAttribute("uv", new THREE.Float32BufferAttribute(uv, 2));
+  g.setIndex(index);
+  return g;
+}
+
+const pathMaterial = new THREE.MeshLambertMaterial({
+  color: palette.path, polygonOffset: true, polygonOffsetFactor: -1, polygonOffsetUnits: -1
+});
+const pathDetails = [2, 4, 8, 64];
+let pathDetail = 3;
+const pathMesh = new THREE.Mesh(buildRibbon(pathDetails[pathDetail]), pathMaterial);
+scene.add(pathMesh);
+
+function cyclePathDetail() {
+  pathDetail = (pathDetail + 1) % pathDetails.length;
+  pathMesh.geometry.dispose();
+  pathMesh.geometry = buildRibbon(pathDetails[pathDetail]);
+}
+
+// Control points: blue = on the curve, red = pulls the curve; dashed line = control polygon
+const helpers = new THREE.Group();
+const polygon = new THREE.Line(
+  new THREE.BufferGeometry().setFromPoints([pathPts.start, pathPts.control1, pathPts.middle, pathPts.control2, pathPts.end]
+    .map((p) => p.clone().setY(0.4))),
+  new THREE.LineDashedMaterial({ color: 0x222222, dashSize: 1, gapSize: 0.6 })
+);
+polygon.computeLineDistances();
+helpers.add(polygon);
+[["start", 0x1d4ed8], ["middle", 0x1d4ed8], ["end", 0x1d4ed8], ["control1", 0xdc2626], ["control2", 0xdc2626]].forEach(([key, color]) => {
+  const dot = new THREE.Mesh(new THREE.SphereGeometry(0.7, 16, 12), new THREE.MeshBasicMaterial({ color }));
+  dot.position.copy(pathPts[key]).setY(0.5);
+  helpers.add(dot);
+});
+helpers.visible = false;
+scene.add(helpers);
+
+// The campus gate where the walkway starts: two posts and a beam
+const gateMaterial = new THREE.MeshLambertMaterial({ color: palette.stone });
+[-3, 3].forEach((dx) => {
+  const post = new THREE.Mesh(new THREE.BoxGeometry(0.8, 4, 0.8), gateMaterial);
+  post.position.set(pathPts.start.x + dx, 2, pathPts.start.z);
+  scene.add(post);
+});
+const beam = new THREE.Mesh(new THREE.BoxGeometry(6.8, 0.7, 0.8), gateMaterial);
+beam.position.set(pathPts.start.x, 4.15, pathPts.start.z);
+scene.add(beam);
+
+// ----------------------------------------------------------------------------
 // 6. Camera shortcuts and walking. Number keys jump to a view of one part of
 //    the campus. W A S D walk (relative to where the camera looks), Q and E
 //    move down and up. The camera and the orbit target move together.
@@ -172,7 +270,8 @@ function toggleMeshFlaw() {
 
 const views = {
   Digit0: { target: [0, 0, 0], position: [45, 35, 70] },
-  Digit1: { target: [0, 4.5, -12], position: [22, 13, 10] }
+  Digit1: { target: [0, 4.5, -12], position: [22, 13, 10] },
+  Digit2: { target: [12, 0, 8], position: [62, 58, 84] }
 };
 
 const held = new Set();
@@ -188,6 +287,8 @@ window.addEventListener("keydown", (e) => {
   
   if (e.code === "KeyB") cycleMeshView();
   if (e.code === "KeyG") toggleMeshFlaw();
+  if (e.code === "KeyK") cyclePathDetail();
+  if (e.code === "KeyC") helpers.visible = !helpers.visible;
 });
 window.addEventListener("keyup", (e) => held.delete(e.code));
 window.addEventListener("blur", () => held.clear());
@@ -228,11 +329,16 @@ const hud = document.getElementById("hud");
 function updateHud() {
   hud.textContent =
     "Smart campus lab\n" +
-    "Drag: orbit   Wheel: zoom   W A S D: walk   Q E: down/up   0: overview   1: library\n" +
+    "Drag: orbit   Wheel: zoom   W A S D: walk   Q E: down/up   0: overview   1: library   2: walkway\n" +
     "1a  B  mesh view: " + meshViews[meshView] + "\n" +
     "1a  G  mesh quality: " + (meshFlawed ? "FLAWED (one roof triangle wound backward)" : "GOOD (all faces wound outward)") + "\n" +
     "    library mesh: " + faces.length + " polygons, " + libraryGeometry.index.count / 3 + " triangles, " +
-    libraryGeometry.attributes.position.count + " vertices";
+    libraryGeometry.attributes.position.count + " vertices\n" +
+    "1b  K  walkway detail: " + pathDetails[pathDetail] + " pieces per curve " +
+    (pathDetail === 3 ? "(smooth)" : pathDetail === 0 ? "(almost straight)" : "(visibly angular)") + "\n" +
+    "1b  C  control points: " + (helpers.visible ? "SHOWN (red = pull the curve, blue = on the curve)" : "HIDDEN") + "\n" +
+    "    walkway: " + walkway.getLength().toFixed(1) + " m long, " +
+    (pathMesh.geometry.index.count / 3) + " triangles";
 }
 
 // ----------------------------------------------------------------------------
