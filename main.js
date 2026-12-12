@@ -8,7 +8,8 @@ const palette = {
   roof: 0x5b4a42,
   door: 0x3a2a22,
   path: 0xc4b9a6,
-  stone: 0x8f9aa8
+  marble: 0xe8e2d4,
+  dome: 0x5fa89a
 };
 
 // ----------------------------------------------------------------------------
@@ -176,9 +177,10 @@ function toggleMeshFlaw() {
 //     control points, so the two curves meet with the same direction (no kink).
 // ----------------------------------------------------------------------------
 
+let normalMode = 0; // 0 smooth, 1 flat, 2 flipped (changed with N, see section 5d)
 const PATH_WIDTH = 4;
 const pathPts = {
-  start:   new THREE.Vector3(28, 0, 40),   // the campus gate
+  start:   new THREE.Vector3(28, 0, 40),   // the campus entrance
   control1: new THREE.Vector3(28, 0, 20),
   middle:  new THREE.Vector3(10, 0, 12.3), // on the line from control1 to control2
   control2: new THREE.Vector3(0, 0, 8),
@@ -195,6 +197,7 @@ walkway.add(new THREE.QuadraticBezierCurve3(pathPts.middle, pathPts.control2, pa
 function buildRibbon(detail) {
   const pts = walkway.getPoints(detail);
   const position = [], normal = [], uv = [], index = [];
+  const up = normalMode === 2 ? -1 : 1; // flipped normals point down into the ground
   let along = 0;
   for (let i = 0; i < pts.length; i++) {
     const prev = pts[Math.max(i - 1, 0)];
@@ -205,7 +208,7 @@ function buildRibbon(detail) {
     const left = pts[i].clone().addScaledVector(side, PATH_WIDTH / 2);
     const rightPt = pts[i].clone().addScaledVector(side, -PATH_WIDTH / 2);
     position.push(left.x, 0.05, left.z, rightPt.x, 0.05, rightPt.z);
-    normal.push(0, 1, 0, 0, 1, 0);
+    normal.push(0, up, 0, 0, up, 0);
     uv.push(0, along / PATH_WIDTH, 1, along / PATH_WIDTH); // one texture square per path width
     if (i > 0) {
       const a = (i - 1) * 2;
@@ -251,16 +254,103 @@ helpers.add(polygon);
 helpers.visible = false;
 scene.add(helpers);
 
-// The campus gate where the walkway starts: two posts and a beam
-const gateMaterial = new THREE.MeshLambertMaterial({ color: palette.stone });
-[-3, 3].forEach((dx) => {
-  const post = new THREE.Mesh(new THREE.BoxGeometry(0.8, 4, 0.8), gateMaterial);
-  post.position.set(pathPts.start.x + dx, 2, pathPts.start.z);
-  scene.add(post);
+// ----------------------------------------------------------------------------
+// 5d. Task 1c: surface normals on a mesh (rotunda) and on a curve (entrance arch)
+//     A normal is an arrow that points straight out of a surface. Lighting
+//     compares it with the direction of the light, so a wrong normal gives
+//     wrong shading even when the shape is perfect.
+//     N cycles three versions of the same shapes:
+//       SMOOTH  - corners shared by neighbouring triangles get one averaged normal
+//       FLAT    - every triangle gets its own normal, so the facets show
+//       FLIPPED - the normals point into the shape, so lit and dark sides swap
+//     V shows the normals as yellow arrows.
+// ----------------------------------------------------------------------------
+
+const normalModes = ["SMOOTH (averaged at shared corners)", "FLAT (one per triangle)", "FLIPPED (pointing inward)"];
+let normalArrows = false;
+
+// A mesh-based structure: a rotunda, a low-poly cylinder with a low-poly dome
+const rotunda = new THREE.Group();
+rotunda.position.set(-2, 0, 22);
+scene.add(rotunda);
+
+const rotundaWall = new THREE.Mesh(
+  new THREE.CylinderGeometry(4, 4, 4.5, 16, 1),
+  new THREE.MeshLambertMaterial({ color: palette.marble })
+);
+rotundaWall.position.y = 2.25;
+rotunda.add(rotundaWall);
+
+const rotundaDome = new THREE.Mesh(
+  new THREE.SphereGeometry(4, 16, 8, 0, Math.PI * 2, 0, Math.PI / 2), // the top half of a sphere
+  new THREE.MeshLambertMaterial({ color: palette.dome })
+);
+rotundaDome.position.y = 4.5;
+rotunda.add(rotundaDome);
+
+// A curve-based structure: the campus entrance arch, made by sweeping a small
+// ring along a quadratic Bezier curve, the same kind of curve as the walkway.
+// The curve only reaches half the height of its middle control point,
+// so a middle point at height 8 gives an arch 4 tall.
+const archCurve = new THREE.QuadraticBezierCurve3(
+  new THREE.Vector3(-3.8, 0, 0), new THREE.Vector3(0, 8, 0), new THREE.Vector3(3.8, 0, 0)
+);
+const arch = new THREE.Mesh(
+  new THREE.TubeGeometry(archCurve, 24, 0.35, 8, false),
+  new THREE.MeshLambertMaterial({ color: palette.marble })
+);
+arch.position.copy(pathPts.start); // the arch stands where the walkway begins
+scene.add(arch);
+
+// For every shape, prepare the three normal versions once
+function makeNormalVersions(geometry) {
+  const flat = geometry.toNonIndexed(); // every triangle gets its own three corners...
+  flat.computeVertexNormals();          // ...so each corner gets the normal of its triangle
+  const flipped = geometry.clone();
+  const n = flipped.attributes.normal;
+  for (let i = 0; i < n.array.length; i++) n.array[i] *= -1;
+  n.needsUpdate = true;
+  return [geometry, flat, flipped];
+}
+
+// Yellow arrows: one short line from every corner, along its normal
+function arrowGeometry(geometry, length) {
+  const pos = geometry.attributes.position, nor = geometry.attributes.normal, pts = [];
+  for (let i = 0; i < pos.count; i++) {
+    pts.push(pos.getX(i), pos.getY(i), pos.getZ(i),
+      pos.getX(i) + nor.getX(i) * length, pos.getY(i) + nor.getY(i) * length, pos.getZ(i) + nor.getZ(i) * length);
+  }
+  return new THREE.BufferGeometry().setAttribute("position", new THREE.Float32BufferAttribute(pts, 3));
+}
+
+const normalShapes = [[rotundaWall, 1.2], [rotundaDome, 1.2], [arch, 0.9]].map(([mesh, length]) => {
+  const arrows = new THREE.LineSegments(new THREE.BufferGeometry(), new THREE.LineBasicMaterial({ color: 0xffd400 }));
+  arrows.visible = false;
+  mesh.add(arrows);
+  return { mesh, length, arrows, versions: makeNormalVersions(mesh.geometry) };
 });
-const beam = new THREE.Mesh(new THREE.BoxGeometry(6.8, 0.7, 0.8), gateMaterial);
-beam.position.set(pathPts.start.x, 4.15, pathPts.start.z);
-scene.add(beam);
+
+function applyNormals() {
+  normalShapes.forEach((s) => {
+    s.mesh.geometry = s.versions[normalMode];
+    s.arrows.geometry.dispose();
+    s.arrows.geometry = arrowGeometry(s.mesh.geometry, s.length);
+    s.arrows.visible = normalArrows;
+  });
+  pathMesh.geometry.dispose();
+  pathMesh.geometry = buildRibbon(pathDetails[pathDetail]); // the walkway ribbon follows the same mode
+}
+
+function cycleNormals() {
+  normalMode = (normalMode + 1) % normalModes.length;
+  applyNormals();
+}
+
+function toggleNormalArrows() {
+  normalArrows = !normalArrows;
+  applyNormals();
+}
+applyNormals();
 
 // ----------------------------------------------------------------------------
 // 6. Camera shortcuts and walking. Number keys jump to a view of one part of
@@ -271,7 +361,9 @@ scene.add(beam);
 const views = {
   Digit0: { target: [0, 0, 0], position: [45, 35, 70] },
   Digit1: { target: [0, 4.5, -12], position: [22, 13, 10] },
-  Digit2: { target: [12, 0, 8], position: [62, 58, 84] }
+  Digit2: { target: [12, 0, 8], position: [62, 58, 84] },
+  Digit3: { target: [-2, 7.5, 22], position: [-19, 8, 39] },
+  Digit4: { target: [18.4, 3.6, 25.1], position: [27.7, 6.2, 53.5] }
 };
 
 const held = new Set();
@@ -289,6 +381,8 @@ window.addEventListener("keydown", (e) => {
   if (e.code === "KeyG") toggleMeshFlaw();
   if (e.code === "KeyK") cyclePathDetail();
   if (e.code === "KeyC") helpers.visible = !helpers.visible;
+  if (e.code === "KeyN") cycleNormals();
+  if (e.code === "KeyV") toggleNormalArrows();
 });
 window.addEventListener("keyup", (e) => held.delete(e.code));
 window.addEventListener("blur", () => held.clear());
@@ -329,7 +423,7 @@ const hud = document.getElementById("hud");
 function updateHud() {
   hud.textContent =
     "Smart campus lab\n" +
-    "Drag: orbit   Wheel: zoom   W A S D: walk   Q E: down/up   0: overview   1: library   2: walkway\n" +
+    "Drag: orbit   Wheel: zoom   W A S D: walk   Q E: down/up   0: overview   1: library   2: walkway   3: rotunda   4: arch\n" +
     "1a  B  mesh view: " + meshViews[meshView] + "\n" +
     "1a  G  mesh quality: " + (meshFlawed ? "FLAWED (one roof triangle wound backward)" : "GOOD (all faces wound outward)") + "\n" +
     "    library mesh: " + faces.length + " polygons, " + libraryGeometry.index.count / 3 + " triangles, " +
@@ -338,7 +432,11 @@ function updateHud() {
     (pathDetail === 3 ? "(smooth)" : pathDetail === 0 ? "(almost straight)" : "(visibly angular)") + "\n" +
     "1b  C  control points: " + (helpers.visible ? "SHOWN (red = pull the curve, blue = on the curve)" : "HIDDEN") + "\n" +
     "    walkway: " + walkway.getLength().toFixed(1) + " m long, " +
-    (pathMesh.geometry.index.count / 3) + " triangles";
+    (pathMesh.geometry.index.count / 3) + " triangles\n" +
+    "1c  N  surface normals: " + normalModes[normalMode] + "\n" +
+    "1c  V  normal arrows: " + (normalArrows ? "SHOWN (yellow)" : "HIDDEN") + "\n" +
+    "    normal vectors stored (rotunda + arch): " +
+    normalShapes.reduce((sum, s) => sum + s.mesh.geometry.attributes.normal.count, 0);
 }
 
 // ----------------------------------------------------------------------------
