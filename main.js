@@ -10,7 +10,8 @@ const palette = {
   path: 0xc4b9a6,
   marble: 0xe8e2d4,
   dome: 0x5fa89a,
-  pad: 0x4a4f57
+  pad: 0x4a4f57,
+  glass: 0x9ccfe8
 };
 
 // ----------------------------------------------------------------------------
@@ -459,6 +460,70 @@ function applyTextures() {
 applyTextures();
 
 // ----------------------------------------------------------------------------
+// 5f. Task 2b: transparency with the opacity property
+//     opacity is a number from 1 (solid) down to 0 (invisible). It only
+//     works when the material also has transparent: true, because the
+//     renderer then blends the object with whatever is already drawn behind
+//     it. The renderer draws all solid objects first and the transparent ones
+//     afterwards, farthest first, so each glass pane blends with the right
+//     background, even when one pane is seen through another.
+//     The heliport passenger shelter has three glass walls, a solid roof and
+//     a bench inside. All three panes share one glass material, so changing
+//     it changes the whole shelter. O steps through four opacity values,
+//     F turns the transparent flag on or off.
+// ----------------------------------------------------------------------------
+
+const glassMaterial = new THREE.MeshLambertMaterial({
+  color: palette.glass, transparent: true, opacity: 0.5, side: THREE.DoubleSide
+});
+const metalMaterial = new THREE.MeshLambertMaterial({ color: palette.door });
+const woodMaterial = new THREE.MeshLambertMaterial({ color: palette.roof });
+
+const SHELTER_W = 4.4, SHELTER_D = 2.6, SHELTER_H = 2.6; // along z, along x, height (meters)
+
+const shelter = new THREE.Group();
+shelter.position.set(33, 0, 34); // beside the walkway, open side facing the path
+scene.add(shelter);
+
+function addBox(w, h, d, x, y, z, material) {
+  const m = new THREE.Mesh(new THREE.BoxGeometry(w, h, d), material);
+  m.position.set(x, y, z);
+  shelter.add(m);
+}
+
+// four corner posts and a flat roof
+for (const px of [-SHELTER_D / 2, SHELTER_D / 2]) {
+  for (const pz of [-SHELTER_W / 2, SHELTER_W / 2]) addBox(0.1, SHELTER_H, 0.1, px, SHELTER_H / 2, pz, metalMaterial);
+}
+addBox(SHELTER_D + 0.5, 0.14, SHELTER_W + 0.5, 0, SHELTER_H + 0.07, 0, woodMaterial);
+
+// the bench stands against the back glass wall
+addBox(0.55, 0.08, SHELTER_W - 0.8, SHELTER_D / 2 - 0.4, 0.5, 0, woodMaterial); // seat
+addBox(0.5, 0.5, 0.1, SHELTER_D / 2 - 0.4, 0.25, -SHELTER_W / 2 + 0.6, metalMaterial); // two legs
+addBox(0.5, 0.5, 0.1, SHELTER_D / 2 - 0.4, 0.25, SHELTER_W / 2 - 0.6, metalMaterial);
+
+// three glass panes: the back wall (east) and the two sides (north and south)
+const backPane = new THREE.Mesh(new THREE.PlaneGeometry(SHELTER_W, SHELTER_H), glassMaterial);
+backPane.rotation.y = -Math.PI / 2;
+backPane.position.set(SHELTER_D / 2, SHELTER_H / 2, 0);
+const sidePaneA = new THREE.Mesh(new THREE.PlaneGeometry(SHELTER_D, SHELTER_H), glassMaterial);
+sidePaneA.position.set(0, SHELTER_H / 2, -SHELTER_W / 2);
+const sidePaneB = sidePaneA.clone();
+sidePaneB.position.z = SHELTER_W / 2;
+shelter.add(backPane, sidePaneA, sidePaneB);
+
+const opacityLevels = [1, 0.5, 0.25, 0.1];
+let opacityIndex = 1;
+let transparentFlag = true;
+
+function applyOpacity() {
+  glassMaterial.opacity = opacityLevels[opacityIndex];
+  glassMaterial.transparent = transparentFlag;
+  glassMaterial.needsUpdate = true;
+}
+applyOpacity();
+
+// ----------------------------------------------------------------------------
 // 6. Camera shortcuts and walking. Number keys jump to a view of one part of
 //    the campus. W A S D walk (relative to where the camera looks), Q and E
 //    move down and up. The camera and the orbit target move together.
@@ -470,7 +535,8 @@ const views = {
   Digit2: { target: [12, 0, 8], position: [62, 58, 84] },
   Digit3: { target: [-2, 7.5, 22], position: [-19, 8, 39] },
   Digit4: { target: [18.4, 3.6, 25.1], position: [27.7, 6.2, 53.5] },
-  Digit5: { target: [30, 4, -26], position: [24, 12, 64] }
+  Digit5: { target: [30, 4, -26], position: [24, 12, 64] },
+  Digit6: { target: [44, 4, -12], position: [36, 3.2, -1] }
 };
 
 const held = new Set();
@@ -491,6 +557,8 @@ window.addEventListener("keydown", (e) => {
   if (e.code === "KeyN") cycleNormals();
   if (e.code === "KeyV") toggleNormalArrows();
   if (e.code === "KeyT") { texturesOn = !texturesOn; applyTextures(); }
+  if (e.code === "KeyO") { opacityIndex = (opacityIndex + 1) % opacityLevels.length; applyOpacity(); }
+  if (e.code === "KeyF") { transparentFlag = !transparentFlag; applyOpacity(); }
 });
 window.addEventListener("keyup", (e) => held.delete(e.code));
 window.addEventListener("blur", () => held.clear());
@@ -531,7 +599,7 @@ const hud = document.getElementById("hud");
 function updateHud() {
   hud.textContent =
     "Smart campus lab\n" +
-    "Drag: orbit   Wheel: zoom   W A S D: walk   Q E: down/up   0: overview   1: library   2: walkway   3: rotunda   4: arch\n" +
+    "Drag: orbit   Wheel: zoom   W A S D: walk   Q E: down/up   0: overview   1: library   2: walkway   3: rotunda   4: arch   5: heliport   6: shelter\n" +
     "1a  B  mesh view: " + meshViews[meshView] + "\n" +
     "1a  G  mesh quality: " + (meshFlawed ? "FLAWED (one roof triangle wound backward)" : "GOOD (all faces wound outward)") + "\n" +
     "    library mesh: " + faces.length + " polygons, " + libraryGeometry.index.count / 3 + " triangles, " +
@@ -545,8 +613,10 @@ function updateHud() {
     "1c  V  normal arrows: " + (normalArrows ? "SHOWN (yellow)" : "HIDDEN") + "\n" +
     "    normal vectors stored (rotunda + arch): " +
         normalShapes.reduce((sum, s) => sum + s.mesh.geometry.attributes.normal.count, 0) + "\n" +
-    "2a  T  materials: " + (texturesOn ? "TEXTURES (brick walls, paving, pad marking)" : "PLAIN COLORS");
-}
+    "2a  T  materials: " + (texturesOn ? "TEXTURES (brick walls, paving, pad marking)" : "PLAIN COLORS") + "\n" +
+    "2b  O  glass opacity: " + opacityLevels[opacityIndex].toFixed(2) + "\n" +
+    "2b  F  transparent flag: " + (transparentFlag ? "ON (opacity is used)" : "OFF (opacity is ignored)");
+  }
 
 // ----------------------------------------------------------------------------
 // 8. Resize and render loop
