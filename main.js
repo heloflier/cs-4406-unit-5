@@ -524,6 +524,88 @@ function applyOpacity() {
 applyOpacity();
 
 // ----------------------------------------------------------------------------
+// 5g. Task 2c: visual realism from texture plus transparency
+//     Real surfaces are rarely flat and clear. Two small additions combine
+//     what the last two steps showed separately:
+//       - relief: a bump map is a grey picture where light means high and dark
+//         means low. The renderer uses it to tilt the surface normals pixel by
+//         pixel, so the brick joints and paving gaps catch the light as if they
+//         were grooves. The triangles stay flat; only the shading changes.
+//       - frosted glass: a texture with its own transparent pixels (alpha) lies
+//         over the shelter panes. The milky band blocks the view, the rest of the
+//         glass stays clear.
+//     R switches both on or off.
+// ----------------------------------------------------------------------------
+
+// Relief maps use the same layout as the brick and paving pictures, in grey
+const brickBump = makeTexture(256, true, (ctx, size) => {
+  ctx.fillStyle = "#282828"; // mortar: low
+  ctx.fillRect(0, 0, size, size);
+  for (let row = 0; row < 8; row++) {
+    for (let i = -1; i < 4; i++) {
+      const shade = 200 + (rand() - 0.5) * 30; // bricks: high, each a little different
+      ctx.fillStyle = `rgb(${shade}, ${shade}, ${shade})`;
+      ctx.fillRect(i * 64 + (row % 2) * 32 + 2, row * 32 + 2, 60, 28);
+    }
+  }
+});
+const pavingBump = makeTexture(256, true, (ctx, size) => {
+  ctx.fillStyle = "#c8c8c8"; // slabs: high
+  ctx.fillRect(0, 0, size, size);
+  ctx.strokeStyle = "#303030"; // joints: low
+  ctx.lineWidth = 4;
+  for (let k = 0; k <= 4; k++) {
+    ctx.beginPath(); ctx.moveTo(k * 64, 0); ctx.lineTo(k * 64, size); ctx.stroke();
+    ctx.beginPath(); ctx.moveTo(0, k * 64); ctx.lineTo(size, k * 64); ctx.stroke();
+  }
+});
+[brickBump, pavingBump].forEach((t) => { t.colorSpace = THREE.NoColorSpace; }); // heights are data, not colors
+
+// Frosted band with transparent pixels around it
+function makeFrost(w, h) {
+  const canvas = document.createElement("canvas");
+  canvas.width = w; canvas.height = h;
+  const ctx = canvas.getContext("2d");
+  const y0 = h * 0.38, bandH = h * 0.22;
+  ctx.fillStyle = "rgba(255, 255, 255, 0.72)";
+  ctx.fillRect(0, y0, w, bandH);
+  for (let i = 0; i < 2500; i++) { // fine grain inside the band
+    ctx.fillStyle = `rgba(255, 255, 255, ${rand() * 0.25})`;
+    ctx.fillRect(rand() * w, y0 + rand() * bandH, 2, 2);
+  }
+  ctx.strokeStyle = "rgba(255, 255, 255, 0.55)"; // thin border near the edge of the pane
+  ctx.lineWidth = 6;
+  ctx.strokeRect(12, 12, w - 24, h - 24);
+  const texture = new THREE.CanvasTexture(canvas);
+  texture.colorSpace = THREE.SRGBColorSpace;
+  return texture;
+}
+
+// A frost layer is a copy of a pane, a hair in front of it, with its own transparent material
+const frostMaterial = new THREE.MeshLambertMaterial({
+  map: makeFrost(256, 256), transparent: true, depthWrite: false, side: THREE.DoubleSide
+});
+const frostLayers = [sidePaneA, sidePaneB, backPane].map((pane) => {
+  const layer = new THREE.Mesh(pane.geometry, frostMaterial);
+  layer.position.z = 0.012;
+  pane.add(layer);
+  return layer;
+});
+
+let realismOn = true;
+
+function applyRealism() {
+  libraryMaterials[0].bumpMap = realismOn ? brickBump : null;
+  libraryMaterials[0].bumpScale = 50;
+  pathMaterial.bumpMap = realismOn ? pavingBump : null;
+  pathMaterial.bumpScale = 20;
+  frostLayers.forEach((layer) => { layer.visible = realismOn; });
+  [libraryMaterials[0], pathMaterial].forEach((m) => { m.needsUpdate = true; });
+}
+
+applyRealism();
+
+// ----------------------------------------------------------------------------
 // 6. Camera shortcuts and walking. Number keys jump to a view of one part of
 //    the campus. W A S D walk (relative to where the camera looks), Q and E
 //    move down and up. The camera and the orbit target move together.
@@ -536,7 +618,8 @@ const views = {
   Digit3: { target: [-2, 7.5, 22], position: [-19, 8, 39] },
   Digit4: { target: [18.4, 3.6, 25.1], position: [27.7, 6.2, 53.5] },
   Digit5: { target: [30, 4, -26], position: [24, 12, 64] },
-  Digit6: { target: [44, 4, -12], position: [36, 3.2, -1] }
+  Digit6: { target: [33, 4, 34], position: [46, 3.5, 40] },
+  Digit7: { target: [32, 2.5, 34], position: [22, 5, 28] }
 };
 
 const held = new Set();
@@ -559,6 +642,7 @@ window.addEventListener("keydown", (e) => {
   if (e.code === "KeyT") { texturesOn = !texturesOn; applyTextures(); }
   if (e.code === "KeyO") { opacityIndex = (opacityIndex + 1) % opacityLevels.length; applyOpacity(); }
   if (e.code === "KeyF") { transparentFlag = !transparentFlag; applyOpacity(); }
+  if (e.code === "KeyR") { realismOn = !realismOn; applyRealism(); }
 });
 window.addEventListener("keyup", (e) => held.delete(e.code));
 window.addEventListener("blur", () => held.clear());
@@ -599,7 +683,7 @@ const hud = document.getElementById("hud");
 function updateHud() {
   hud.textContent =
     "Smart campus lab\n" +
-    "Drag: orbit   Wheel: zoom   W A S D: walk   Q E: down/up   0: overview   1: library   2: walkway   3: rotunda   4: arch   5: heliport   6: shelter\n" +
+    "Drag: orbit   Wheel: zoom   W A S D: walk   Q E: down/up   0: overview   1: library   2: walkway   3: rotunda   4: arch   5: heliport   6: shelter   7: shelter + path\n" +
     "1a  B  mesh view: " + meshViews[meshView] + "\n" +
     "1a  G  mesh quality: " + (meshFlawed ? "FLAWED (one roof triangle wound backward)" : "GOOD (all faces wound outward)") + "\n" +
     "    library mesh: " + faces.length + " polygons, " + libraryGeometry.index.count / 3 + " triangles, " +
@@ -615,7 +699,8 @@ function updateHud() {
         normalShapes.reduce((sum, s) => sum + s.mesh.geometry.attributes.normal.count, 0) + "\n" +
     "2a  T  materials: " + (texturesOn ? "TEXTURES (brick walls, paving, pad marking)" : "PLAIN COLORS") + "\n" +
     "2b  O  glass opacity: " + opacityLevels[opacityIndex].toFixed(2) + "\n" +
-    "2b  F  transparent flag: " + (transparentFlag ? "ON (opacity is used)" : "OFF (opacity is ignored)");
+    "2b  F  transparent flag: " + (transparentFlag ? "ON (opacity is used)" : "OFF (opacity is ignored)") + "\n" +
+    "2c  R  realism: " + (realismOn ? "ON (brick and paving relief, frosted shelter glass)" : "OFF (no relief, clear glass)");
   }
 
 // ----------------------------------------------------------------------------
