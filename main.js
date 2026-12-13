@@ -606,6 +606,63 @@ function applyRealism() {
 applyRealism();
 
 // ----------------------------------------------------------------------------
+// 5h. Task 3: low-poly and high-poly lamp posts, drawn many times
+//     A lamp post is a pole (a cylinder) with a round lamp on top. The same
+//     shape can be built with few triangles (6 sides) or many (48 sides).
+//     Instancing draws one shape many times with a single draw call: the GPU
+//     keeps one copy of the triangles plus one position per lamp. Eight lamps
+//     stand along the walkway, four on each side.
+//       H  low poly / high poly
+//     The HUD shows the triangles per lamp, the triangles and draw calls the
+//     renderer reports for the whole frame, and the time per frame.
+// ----------------------------------------------------------------------------
+
+const lampPositions = [];
+const LAMPS_PER_SIDE = 4;
+for (let i = 0; i < LAMPS_PER_SIDE; i++) {
+  const u = (i + 0.5) / LAMPS_PER_SIDE;
+  const p = walkway.getPointAt(u), t = walkway.getTangentAt(u);
+  for (const side of [-1, 1]) {
+    lampPositions.push(new THREE.Vector3(p.x + t.z * side * (PATH_WIDTH / 2 + 0.9), 0, p.z - t.x * side * (PATH_WIDTH / 2 + 0.9)));
+  }
+}
+
+const lampPoleMaterial = new THREE.MeshLambertMaterial({ color: palette.door });
+const lampHeadMaterial = new THREE.MeshLambertMaterial({ color: 0xfff1b0, emissive: 0xffd45c, emissiveIntensity: 0.6 });
+
+// One lamp post of a given detail: pole sides, and the segments of the round lamp
+function makeLamps(sides, rings) {
+  const pole = new THREE.InstancedMesh(new THREE.CylinderGeometry(0.1, 0.16, 5, sides).translate(0, 2.5, 0), lampPoleMaterial, lampPositions.length);
+  const head = new THREE.InstancedMesh(new THREE.SphereGeometry(0.45, sides, rings).translate(0, 5.3, 0), lampHeadMaterial, lampPositions.length);
+  const m = new THREE.Matrix4();
+  lampPositions.forEach((p, i) => {
+    m.makeTranslation(p.x, 0, p.z);
+    pole.setMatrixAt(i, m);
+    head.setMatrixAt(i, m);
+  });
+  const group = new THREE.Group();
+  group.add(pole, head);
+  scene.add(group);
+  return { group, pole, head };
+}
+
+const lampSets = [makeLamps(6, 4), makeLamps(48, 24)]; // low poly, high poly
+const lampDetailNames = ["LOW POLY (6 sides)", "HIGH POLY (48 sides)"];
+let lampDetail = 0;
+
+function triangleCount(geometry) {
+  return geometry.index ? geometry.index.count / 3 : geometry.attributes.position.count / 3;
+}
+
+function applyLamps() {
+  lampSets.forEach((set, i) => {
+    set.group.visible = i === lampDetail;
+    set.pole.count = set.head.count = lampPositions.length;
+  });
+}
+applyLamps();
+
+// ----------------------------------------------------------------------------
 // 6. Camera shortcuts and walking. Number keys jump to a view of one part of
 //    the campus. W A S D walk (relative to where the camera looks), Q and E
 //    move down and up. The camera and the orbit target move together.
@@ -619,7 +676,8 @@ const views = {
   Digit4: { target: [18.4, 3.6, 25.1], position: [27.7, 6.2, 53.5] },
   Digit5: { target: [30, 4, -26], position: [24, 12, 64] },
   Digit6: { target: [33, 4, 34], position: [46, 3.5, 40] },
-  Digit7: { target: [32, 2.5, 34], position: [22, 5, 28] }
+  Digit7: { target: [32, 2.5, 34], position: [22, 5, 28] },
+  Digit8: { target: [21, 7, 20], position: [15, 5.5, 27] }
 };
 
 const held = new Set();
@@ -643,6 +701,7 @@ window.addEventListener("keydown", (e) => {
   if (e.code === "KeyO") { opacityIndex = (opacityIndex + 1) % opacityLevels.length; applyOpacity(); }
   if (e.code === "KeyF") { transparentFlag = !transparentFlag; applyOpacity(); }
   if (e.code === "KeyR") { realismOn = !realismOn; applyRealism(); }
+  if (e.code === "KeyH") { lampDetail = 1 - lampDetail; applyLamps(); }
 });
 window.addEventListener("keyup", (e) => held.delete(e.code));
 window.addEventListener("blur", () => held.clear());
@@ -680,10 +739,15 @@ function walk(dt) {
 
 const hud = document.getElementById("hud");
 
+let frameMs = 16.7; // smoothed time between frames
+let lastFrame = performance.now();
+
 function updateHud() {
   hud.textContent =
     "Smart campus lab\n" +
-    "Drag: orbit   Wheel: zoom   W A S D: walk   Q E: down/up   0: overview   1: library   2: walkway   3: rotunda   4: arch   5: heliport   6: shelter   7: shelter + path\n" +
+    "Drag: orbit   Wheel: zoom   W A S D: walk   Q E: down/up   0: overview" + "\n" +
+    "   1: library   2: walkway   3: rotunda   4: arch   5: heliport   6: shelter" + "\n" +
+    "   7: shelter + path   8: lamps\n" +
     "1a  B  mesh view: " + meshViews[meshView] + "\n" +
     "1a  G  mesh quality: " + (meshFlawed ? "FLAWED (one roof triangle wound backward)" : "GOOD (all faces wound outward)") + "\n" +
     "    library mesh: " + faces.length + " polygons, " + libraryGeometry.index.count / 3 + " triangles, " +
@@ -700,7 +764,12 @@ function updateHud() {
     "2a  T  materials: " + (texturesOn ? "TEXTURES (brick walls, paving, pad marking)" : "PLAIN COLORS") + "\n" +
     "2b  O  glass opacity: " + opacityLevels[opacityIndex].toFixed(2) + "\n" +
     "2b  F  transparent flag: " + (transparentFlag ? "ON (opacity is used)" : "OFF (opacity is ignored)") + "\n" +
-    "2c  R  realism: " + (realismOn ? "ON (brick and paving relief, frosted shelter glass)" : "OFF (no relief, clear glass)");
+    "2c  R  realism: " + (realismOn ? "ON (brick and paving relief, frosted shelter glass)" : "OFF (no relief, clear glass)") + "\n" +
+    "3   H  lamp posts: " + lampDetailNames[lampDetail] + "\n" +
+    "    lamps drawn: " + lampSets[lampDetail].pole.count + "\n" +
+    "    triangles per lamp: " + (triangleCount(lampSets[lampDetail].pole.geometry) + triangleCount(lampSets[lampDetail].head.geometry)) + "\n" +
+    "    triangles per frame: " + renderer.info.render.triangles.toLocaleString() + "   draw calls: " + renderer.info.render.calls + "\n" +
+    "    time per frame: " + frameMs.toFixed(1) + " ms (" + (1000 / frameMs).toFixed(0) + " fps)";
   }
 
 // ----------------------------------------------------------------------------
@@ -715,6 +784,9 @@ window.addEventListener("resize", () => {
 
 function animate() {
   requestAnimationFrame(animate);
+  const now = performance.now();
+  frameMs += (now - lastFrame - frameMs) * 0.05;
+  lastFrame = now;
   walk(Math.min(clock.getDelta(), 0.1));
   controls.update();
   updateHud();
